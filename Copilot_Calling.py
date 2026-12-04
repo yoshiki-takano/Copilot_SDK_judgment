@@ -58,7 +58,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--web-search", action="store_true", help="Compatibility flag (ignored).")
     parser.add_argument("--max-retries", type=int, default=DEFAULT_MAX_RETRIES)
     parser.add_argument("--request-timeout", type=float, default=DEFAULT_REQUEST_TIMEOUT_SEC)
-    parser.add_argument("--reasoning-effort", choices=["low", "medium", "high", "xhigh"])
+    parser.add_argument("--reasoning-effort", choices=["none", "low", "medium", "high", "xhigh", "max"])
     parser.add_argument("--cli-path", help="Optional path to copilot CLI binary")
     parser.add_argument("--cli-url", help="Optional URL for existing copilot CLI server")
     parser.add_argument("--inputs-json", help="JSON payload for [入力1], [入力2], ... placeholders")

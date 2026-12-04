@@ -71,6 +71,8 @@ def parse_args(description: str) -> argparse.Namespace:
     p.add_argument("--no-ui", dest="no_ui", action="store_true", help="UIダイアログを出さない（完全ヘッドレス）")
     p.add_argument("--model-stage1", type=str, default=DEFAULT_MODEL, help="1段階目で使うCopilotモデル名")
     p.add_argument("--model-stage2", type=str, default=DEFAULT_MODEL, help="2段階目で使うCopilotモデル名")
+    p.add_argument("--effort-stage1", type=str, default="", help="1段階目の reasoning effort（空=モデル既定）")
+    p.add_argument("--effort-stage2", type=str, default="", help="2段階目の reasoning effort（空=モデル既定）")
     p.add_argument("--input-column", dest="input_columns", action="append",
                    help="プロンプトの [入力N] に差し込むExcel列名。複数指定可")
     p.add_argument("--web-search", dest="web_search", action="store_true",
@@ -290,7 +292,7 @@ def _append_run_metadata_sheet(wb_out, metadata: dict[str, Any], data_sheet: str
         "generated_at", "merged_at", "mode", "parts", "base_excel_path", "base_name",
         "sheet_name", "input_columns", "prompt1_path", "prompt1_sha1", "prompt1_text",
         "prompt2_path", "prompt2_sha1", "prompt2_text", "auth", "out_dir",
-        "model_screening", "model_extraction", "python_command",
+        "model_screening", "effort_screening", "model_extraction", "effort_extraction", "python_command",
     ]
     written: set[str] = set()
     for key in ordered_keys:
@@ -507,7 +509,10 @@ async def _process_row(
     row_error = False
     stage1_failed = False
     if run_stage1:
-        res1 = await runner.generate_json(build_prompt(template1, values), args.model_stage1, validate_screening)
+        res1 = await runner.generate_json(
+            build_prompt(template1, values), args.model_stage1, validate_screening,
+            args.effort_stage1 or None,
+        )
         if res1.ok:
             relevant, reason = interpret_screening(res1.data)
             ws.cell(row=r, column=s1_judge, value=str(relevant))
@@ -528,7 +533,10 @@ async def _process_row(
             status = "N/A (Stage1 Error)" if stage1_failed else "N/A (Skipped)"
             ws.cell(row=r, column=s2_status, value=status)
         else:
-            res2 = await runner.generate_json(build_prompt(template2, values), args.model_stage2, validate_extraction)
+            res2 = await runner.generate_json(
+                build_prompt(template2, values), args.model_stage2, validate_extraction,
+                args.effort_stage2 or None,
+            )
             if res2.ok:
                 stage2_cols.write(r, flatten_record(unwrap_extraction(res2.data) or {}))
                 ws.cell(row=r, column=s2_status, value="OK")

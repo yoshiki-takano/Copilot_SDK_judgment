@@ -47,6 +47,9 @@ MODEL_CANDIDATES = [
     "claude-opus-5.5",
 ]
 
+EFFORT_DEFAULT = "medium"
+EFFORT_UNSUPPORTED = "-"
+
 SUPPORTED_EXCEL_SUFFIXES = {".xlsx", ".xlsm", ".xltx", ".xltm"}
 XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 MAX_SPLIT_PARTS = 50
@@ -74,6 +77,8 @@ class RunConfig:
     outdir: str
     model_screening: str
     model_extraction: str
+    effort_screening: str = ""
+    effort_extraction: str = ""
 
 
 def norm(path_text: str) -> str:
@@ -246,16 +251,18 @@ def fetch_copilot_status(workspace: Path, token: str) -> dict[str, Any]:
         return {"error": str(exc)}
 
 
-def fetch_copilot_models(workspace: Path, token: str) -> list[str]:
+def fetch_copilot_models(workspace: Path, token: str) -> tuple[list[str], dict[str, list[str]]]:
     payload = _run_helper_json(workspace, ["--list-models"], token, timeout=180)
     if payload.get("error"):
         raise RuntimeError(str(payload["error"]))
     ids: list[str] = []
+    efforts: dict[str, list[str]] = {}
     for item in payload.get("models") or []:
         model_id = str(item.get("id") or "").strip() if isinstance(item, dict) else ""
         if model_id and model_id not in ids:
             ids.append(model_id)
-    return ids
+            efforts[model_id] = [str(e) for e in item.get("supported_reasoning_efforts") or [] if str(e).strip()]
+    return ids, efforts
 
 
 # ---------------------------------------------------------------------------
@@ -542,6 +549,8 @@ def _part_args(cfg: RunConfig, part_number: int) -> list[str]:
     args += [
         "--model-stage1", cfg.model_screening,
         "--model-stage2", cfg.model_extraction,
+        "--effort-stage1", cfg.effort_screening,
+        "--effort-stage2", cfg.effort_extraction,
         "--outdir", cfg.outdir,
         "--no-ui",
     ]
@@ -627,6 +636,8 @@ def write_run_files(cfg: RunConfig) -> None:
         "out_dir": norm(cfg.outdir),
         "model_screening": cfg.model_screening,
         "model_extraction": cfg.model_extraction,
+        "effort_screening": cfg.effort_screening or EFFORT_UNSUPPORTED,
+        "effort_extraction": cfg.effort_extraction or EFFORT_UNSUPPORTED,
         "python_command": cfg.python_exe,
     }
     metadata_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -752,7 +763,16 @@ def get_config_from_ui() -> RunConfig:
         outdir=norm(str(root / "outputs")),
         model_screening=st.session_state.get("model_screening", MODEL_CANDIDATES[0]),
         model_extraction=st.session_state.get("model_extraction", MODEL_CANDIDATES[0]),
+        effort_screening=_effort_value("screening"),
+        effort_extraction=_effort_value("extraction"),
     )
+
+
+def _effort_value(suffix: str) -> str:
+    """Effort to send for a stage; empty when the model is not known to support reasoning effort."""
+    supported = st.session_state.get("_model_efforts", {}).get(st.session_state.get(f"model_{suffix}"), [])
+    value = st.session_state.get(f"effort_{suffix}", EFFORT_DEFAULT)
+    return value if value in supported else ""
 
 
 def prepare_split(cfg: RunConfig, split_parts: int) -> RunConfig:
@@ -793,6 +813,9 @@ def init_state() -> None:
         "_notice": "",
         "model_screening": MODEL_CANDIDATES[0],
         "model_extraction": MODEL_CANDIDATES[0],
+        "effort_screening": EFFORT_DEFAULT,
+        "effort_extraction": EFFORT_DEFAULT,
+        "_model_efforts": {},
         "_split_parts": 10,
         "_max_workers": MAX_WORKERS,
         "_downloads": [],
@@ -827,7 +850,7 @@ def _on_pick_output_root() -> None:
 def _on_refresh_models() -> None:
     token, _ = current_auth()
     try:
-        fetched = fetch_copilot_models(Path(st.session_state.workspace), token)
+        fetched, efforts = fetch_copilot_models(Path(st.session_state.workspace), token)
     except Exception as exc:
         st.session_state["_model_status"] = f"動的取得失敗（現在の候補を継続）: {exc}"
         return
@@ -836,6 +859,7 @@ def _on_refresh_models() -> None:
         return
     options = ["auto"] + [m for m in fetched if m != "auto"]
     st.session_state["_model_options"] = options
+    st.session_state["_model_efforts"] = efforts
     for key in ("model_screening", "model_extraction"):
         if st.session_state.get(key) not in options:
             st.session_state[key] = options[0]
@@ -1058,12 +1082,26 @@ def render_input_section() -> None:
         if st.session_state.get(key) not in model_options:
             st.session_state[key] = model_options[0]
     m1, m2, m_btn = st.columns([2, 2, 1], vertical_alignment="bottom")
-    if mode in {"screening", "both"}:
-        with m1:
-            st.selectbox("Model for Stage 1", model_options, key="model_screening")
-    if mode in {"extraction", "both"}:
-        with m2 if mode == "both" else m1:
-            st.selectbox("Model for Stage 2", model_options, key="model_extraction")
+    stage_widgets = [
+        ("screening", "Stage 1", {"screening", "both"}),
+        ("extraction", "Stage 2", {"extraction", "both"}),
+    ]
+    efforts_by_model = st.session_state.get("_model_efforts", {})
+    for suffix, label, modes in stage_widgets:
+        if mode not in modes:
+            continue
+        effort_key = f"effort_{suffix}"
+        supported = efforts_by_model.get(st.session_state.get(f"model_{suffix}"), [])
+        effort_options = supported or [EFFORT_UNSUPPORTED]
+        if st.session_state.get(effort_key) not in effort_options:
+            st.session_state[effort_key] = EFFORT_DEFAULT if EFFORT_DEFAULT in effort_options else effort_options[0]
+        with (m1 if suffix == "screening" or mode == "extraction" else m2):
+            st.selectbox(f"Model for {label}", model_options, key=f"model_{suffix}")
+            st.selectbox(
+                f"Effort for {label}", effort_options, key=effort_key, disabled=not supported,
+                help="既定は medium。Effort に対応するモデルは「モデル再取得」後に選択できます。"
+                     "非対応・未取得のモデルでは Effort を指定せずに実行します（-）。",
+            )
     with m_btn:
         st.button("モデル再取得", on_click=_on_refresh_models)
     st.caption(st.session_state.get("_model_status", ""))

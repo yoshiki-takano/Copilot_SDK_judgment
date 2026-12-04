@@ -332,11 +332,11 @@ class CopilotRunner:
             except Exception:
                 pass
 
-    async def ask(self, prompt: str, model: str | None) -> str:
+    async def ask(self, prompt: str, model: str | None, reasoning_effort: str | None = None) -> str:
         session = await self.client.create_session(
             on_permission_request=_reject_all_permissions,
             model=normalize_model(model),
-            reasoning_effort=self.reasoning_effort,
+            reasoning_effort=reasoning_effort or self.reasoning_effort,
             system_message={"mode": "append", "content": LANGUAGE_POLICY},
             available_tools=[],
             skip_custom_instructions=True,
@@ -360,12 +360,13 @@ class CopilotRunner:
         prompt: str,
         model: str | None,
         validate: Callable[[Any], str | None] | None = None,
+        reasoning_effort: str | None = None,
     ) -> GenerationResult:
         last_error = "unknown error"
         last_raw = ""
         for attempt in range(1, self.max_retries + 1):
             try:
-                text = await self.ask(prompt, model)
+                text = await self.ask(prompt, model, reasoning_effort)
                 if not text.strip():
                     raise RuntimeError("応答が空です")
                 data, parse_error = parse_json_text(text)
@@ -403,7 +404,15 @@ async def fetch_status(token: str, cli_path: str | None = None, cli_url: str | N
     return result
 
 
-async def fetch_models(token: str, cli_path: str | None = None, cli_url: str | None = None) -> list[dict[str, str]]:
+async def fetch_models(token: str, cli_path: str | None = None, cli_url: str | None = None) -> list[dict[str, Any]]:
     async with CopilotRunner(token=token, cli_path=cli_path, cli_url=cli_url) as runner:
         models = await runner.client.list_models()
-    return [{"id": m.id, "name": m.name} for m in models]
+    return [
+        {
+            "id": m.id,
+            "name": m.name,
+            "supported_reasoning_efforts": list(m.supported_reasoning_efforts or []),
+            "default_reasoning_effort": m.default_reasoning_effort,
+        }
+        for m in models
+    ]
