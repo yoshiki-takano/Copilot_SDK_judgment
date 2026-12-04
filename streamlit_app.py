@@ -847,7 +847,7 @@ def _on_pick_output_root() -> None:
         st.session_state["_output_root_widget"] = selected
 
 
-def _on_refresh_models() -> None:
+def _refresh_models(notify: bool) -> None:
     token, _ = current_auth()
     try:
         fetched, efforts = fetch_copilot_models(Path(st.session_state.workspace), token)
@@ -864,7 +864,23 @@ def _on_refresh_models() -> None:
         if st.session_state.get(key) not in options:
             st.session_state[key] = options[0]
     st.session_state["_model_status"] = f"動的取得: {len(fetched)}件"
-    st.session_state["_model_refresh_notice"] = f"モデル再取得に成功しました（{len(fetched)}件）"
+    if notify:
+        st.session_state["_model_refresh_notice"] = f"モデル再取得に成功しました（{len(fetched)}件）"
+
+
+def _on_refresh_models() -> None:
+    _refresh_models(notify=True)
+
+
+def auto_refresh_models() -> None:
+    """Fetch models once per session and again whenever the auth token changes; failures are not retried."""
+    token, _ = current_auth()
+    signature = hashlib.sha1(token.encode("utf-8")).hexdigest()
+    if st.session_state.get("_models_auto_signature") == signature:
+        return
+    st.session_state["_models_auto_signature"] = signature
+    with st.spinner("利用可能なモデルを取得中..."):
+        _refresh_models(notify=False)
 
 
 def _show_download(path: Path) -> None:
@@ -1359,6 +1375,7 @@ def main() -> None:
         render_workspace_tab(ws_dir, is_cloud)
     with tab_cfg:
         st.subheader("実行設定")
+        auto_refresh_models()
         render_input_section()
         render_execute_section(is_cloud)
 
